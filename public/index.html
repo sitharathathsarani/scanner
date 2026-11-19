@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Ciphraix Privacy Scanner</title>
+<style>
+:root{--bg:#f7f8fa;--card:#fff;--text:#1b1f24;--muted:#667;--line:#e3e6ea;--accent:#2a5bd7;--fail:#c0392b;--warn:#d68910;--pass:#1e8449;--info:#7f8c8d}
+@media (prefers-color-scheme:dark){:root{--bg:#14171b;--card:#1d2127;--text:#e8eaed;--muted:#9aa3ad;--line:#2d333b;--accent:#6c9bff}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--text)}
+main{max-width:900px;margin:0 auto;padding:28px 16px}h1{font-size:24px;margin:0 0 4px}h3{margin:0 0 8px;font-size:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}input[type=text],input[type=password]{flex:1;min-width:200px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font-size:15px}
+button{padding:10px 16px;border:0;border-radius:8px;background:var(--accent);color:#fff;font-size:14px;cursor:pointer}button.alt{background:transparent;color:var(--accent);border:1px solid var(--accent)}button:disabled{opacity:.5}
+.muted{color:var(--muted);font-size:13px}.err{color:var(--fail)}.pill{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;color:#fff;margin-right:8px}
+.f{padding:7px 0;border-bottom:1px solid var(--line)}.f:last-child{border:0}table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}.hidden{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>Ciphraix Privacy Scanner</h1>
+<p class="muted">GDPR + Sri Lanka PDPA signals. Heuristic static scan, not legal advice.</p>
+
+<div class="card"><div class="row"><input type="password" id="pw" placeholder="Password"><button id="save">Unlock</button></div><p id="pwmsg" class="muted"></p></div>
+
+<div class="card"><h3>Single scan</h3>
+<div class="row"><input type="text" id="url" placeholder="example.com"><button id="go">Scan</button></div><p id="err" class="err"></p></div>
+<div id="single" class="hidden"></div>
+
+<div class="card"><h3>Batch: prospect leads</h3>
+<p class="muted">CSV with a "domain" column (optional "company"), or one domain per line. Worst score ranks first. Keep it to ~50 domains per run.</p>
+<div class="row"><input type="file" id="csv" accept=".csv,.txt"><button id="batch">Run batch</button></div>
+<p id="bmsg" class="muted"></p></div>
+<div id="bout" class="card hidden"></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const COL = {fail:'var(--fail)', warn:'var(--warn)', pass:'var(--pass)', info:'var(--info)'}, ORD = {fail:0, warn:1, info:2, pass:3};
+const el = (t, x, c, s) => { const n = document.createElement(t); if (x !== undefined) n.textContent = x; if (c) n.className = c; if (s) n.style.cssText = s; return n; };
+const getPw = () => { try { return sessionStorage.getItem('pw') || ''; } catch { return ''; } };
+$('pw').value = getPw();
+$('save').onclick = () => { try { sessionStorage.setItem('pw', $('pw').value); } catch {} $('pwmsg').textContent = 'Saved for this tab.'; };
+
+async function scanOne(url) {
+  const r = await fetch('/.netlify/functions/scan', {method:'POST', headers:{'content-type':'application/json','x-app-password':$('pw').value || getPw()}, body: JSON.stringify({url})});
+  const d = await r.json().catch(() => ({error:'Bad response'}));
+  if (!r.ok) throw new Error(d.error || ('Error ' + r.status));
+  return d;
+}
+const hook = ({meta, findings}) => {
+  const fails = findings.filter(f => f.status === 'fail');
+  if (!meta.policy_url) return 'No privacy policy link found on homepage';
+  if (fails.some(f => f.title.startsWith('Tracker in page source'))) return `Trackers (${meta.trackers.join(', ')}) with no consent tool detected`;
+  if (fails.some(f => f.title.includes('not disclosed'))) return 'Trackers used but not disclosed in privacy policy';
+  const pf = fails.filter(f => f.category === 'Privacy Policy');
+  return pf.length ? `Policy missing ${pf.length} expected disclosures (e.g. ${pf[0].title.toLowerCase()})` : 'Only minor gaps found';
+};
+const highFails = r => r.findings.filter(f => f.status === 'fail' && f.severity === 'high').length;
+
+function makePdf({meta, findings}) {
+  const doc = new jspdf.jsPDF({unit:'mm', format:'a4'}); let y = 18;
+  const line = (t, size = 10, bold = false, color = [0,0,0]) => {
+    doc.setFontSize(size); doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setTextColor(...color);
+    doc.splitTextToSize(String(t), 180).forEach(l => { if (y > 280) { doc.addPage(); y = 18; } doc.text(l, 15, y); y += size * 0.5; });
+  };
+  line('Ciphraix Privacy Compliance Scan', 18, true); y += 2;
+  line('Target: ' + meta.target + '   Date: ' + new Date().toISOString().slice(0, 10)); 
+  line(`Compliance-signal score: ${meta.score}/100`, 14, true); 
+  line('Trackers: ' + (meta.trackers.join(', ') || 'none') + '   Policy: ' + (meta.policy_url || 'not found')); y += 3;
+  const c = {fail:[192,57,43], warn:[214,137,16], pass:[30,132,73], info:[127,140,141]};
+  [...findings].sort((a, b) => ORD[a.status] - ORD[b.status]).forEach(f => {
+    line(`[${f.status.toUpperCase()}] (${f.severity}) ${f.title}`, 10, true, c[f.status]);
+    line(f.ref + (f.detail && f.status !== 'pass' ? ' - ' + f.detail : ''), 8, false, [90,90,90]); y += 1;
+  });
+  y += 3; line('Automated static keyword heuristics against GDPR and Sri Lanka PDPA (Act No. 9 of 2022) expectations. Not legal advice; does not execute JavaScript. Verify with a qualified reviewer.', 8, false, [90,90,90]);
+  return doc;
+}
+const save = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); };
+
+function showResult(res, box) {
+  box.replaceChildren(); box.classList.remove('hidden');
+  const top = el('div', undefined, 'card row', 'justify-content:space-between');
+  const left = el('div'); left.append(el('div', res.meta.score + '/100', undefined, 'font-size:40px;font-weight:700'),
+    el('div', 'Trackers: ' + (res.meta.trackers.join(', ') || 'none'), 'muted'));
+  const b = el('button', 'Download PDF', 'alt'); b.onclick = () => makePdf(res).save('privacy-report.pdf'); top.append(left, b); box.append(top);
+  [...new Set(res.findings.map(f => f.category))].forEach(cat => {
+    const card = el('div', undefined, 'card'); card.append(el('h3', cat));
+    res.findings.filter(f => f.category === cat).sort((a, b) => ORD[a.status] - ORD[b.status]).forEach(f => {
+      const d = el('div', undefined, 'f'); d.append(el('span', f.status.toUpperCase(), 'pill', 'background:' + COL[f.status]), el('span', f.title), el('div', f.ref, 'muted'));
+      if (f.detail && f.status !== 'pass') d.append(el('div', f.detail, 'muted')); card.append(d);
+    }); box.append(card);
+  });
+}
+$('go').onclick = async () => {
+  $('err').textContent = ''; $('go').disabled = true; $('go').textContent = 'Scanning...';
+  try { showResult(await scanOne($('url').value.trim()), $('single')); } catch (e) { $('err').textContent = e.message; $('single').classList.add('hidden'); }
+  $('go').disabled = false; $('go').textContent = 'Scan';
+};
+
+function parseList(text) {
+  const rows = text.split(/\r?\n/).map(l => l.split(',').map(c => c.trim().replace(/^"|"$/g, ''))).filter(r => r.some(Boolean));
+  if (!rows.length) return [];
+  const head = rows[0].map(c => c.toLowerCase()), k = head.findIndex(c => ['domain','url','website','site'].includes(c));
+  const n = head.findIndex(c => ['company','name'].includes(c)), data = k >= 0 ? rows.slice(1) : rows, seen = new Set(), out = [];
+  data.forEach(r => { const d = (r[k >= 0 ? k : 0] || '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').split('/')[0].toLowerCase();
+    if (d && !seen.has(d)) { seen.add(d); out.push({domain: d, company: n >= 0 ? (r[n] || '') : ''}); } });
+  return out;
+}
+$('batch').onclick = async () => {
+  const f = $('csv').files[0]; if (!f) { $('bmsg').textContent = 'Choose a CSV first'; return; }
+  const items = parseList(await f.text()); if (!items.length) { $('bmsg').textContent = 'No domains found'; return; }
+  $('batch').disabled = true; $('bout').classList.add('hidden'); let done = 0; const results = [], q = [...items];
+  const worker = async () => { while (q.length) { const it = q.shift();
+    try { results.push({...it, ok:true, ...(await scanOne(it.domain))}); } catch (e) { results.push({...it, ok:false, error:e.message}); }
+    $('bmsg').textContent = `Scanned ${++done}/${items.length}...`; } };
+  await Promise.all([worker(), worker(), worker()]);
+  const ok = results.filter(r => r.ok).sort((a, b) => a.meta.score - b.meta.score || highFails(b) - highFails(a));
+  ok.forEach((r, i) => { r.rank = i + 1; });
+  const ranked = [...ok, ...results.filter(r => !r.ok)];
+  $('bmsg').textContent = `Done: ${ok.length} scanned, ${ranked.length - ok.length} failed.`; $('batch').disabled = false;
+  const box = $('bout'); box.replaceChildren(); box.classList.remove('hidden');
+  const t = el('table'), hr = el('tr'); ['#','Company / domain','Score','Outreach hook'].forEach(h => hr.append(el('th', h))); t.append(hr);
+  ranked.forEach(r => { const tr = el('tr'); tr.append(el('td', r.rank || '-'), el('td', (r.company ? r.company + ' - ' : '') + r.domain),
+    el('td', r.ok ? r.meta.score : '-'), el('td', r.ok ? hook(r) : 'Could not scan: ' + r.error)); t.append(tr); });
+  const zb = el('button', 'Download ZIP (ranked CSV + PDFs)'); zb.style.marginBottom = '12px';
+  zb.onclick = async () => {
+    const z = new JSZip(), q2 = s => '"' + String(s).replace(/"/g, '""') + '"', lines = ['rank,company,domain,score,high_fails,policy_found,trackers,consent_tool,outreach_hook,report_pdf'];
+    ranked.forEach(r => { if (!r.ok) { lines.push(['', q2(r.company), r.domain, '', '', '', '', '', q2('Could not scan: ' + r.error), ''].join(',')); return; }
+      const fn = `reports/${String(r.rank).padStart(3,'0')}_${r.domain.replace(/[^a-z0-9.-]/g,'_')}_score${r.meta.score}.pdf`;
+      z.file(fn, makePdf(r).output('arraybuffer'));
+      lines.push([r.rank, q2(r.company), r.domain, r.meta.score, highFails(r), r.meta.policy_url ? 'yes' : 'no', q2(r.meta.trackers.join('; ')), q2(r.meta.consent_tools.join('; ')), q2(hook(r)), fn].join(',')); });
+    z.file('ranked_leads.csv', lines.join('\n')); save(await z.generateAsync({type:'blob'}), 'ranked-leads.zip');
+  };
+  box.append(el('h3', 'Ranked leads (worst score first)'), zb, t);
+};
+</script>
+</body>
+</html>
