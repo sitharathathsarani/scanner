@@ -8,13 +8,23 @@
 <style>
 :root{--bg:#f7f8fa;--card:#fff;--text:#1b1f24;--muted:#667;--line:#e3e6ea;--accent:#2a5bd7;--fail:#c0392b;--warn:#d68910;--pass:#1e8449;--info:#7f8c8d}
 @media (prefers-color-scheme:dark){:root{--bg:#14171b;--card:#1d2127;--text:#e8eaed;--muted:#9aa3ad;--line:#2d333b;--accent:#6c9bff}}
-*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--text)}
+*{box-sizing:border-box}body{margin:0;font:15px/1.55 system-ui,sans-serif;background:var(--bg);color:var(--text)}
 main{max-width:900px;margin:0 auto;padding:28px 16px}h1{font-size:24px;margin:0 0 4px}h3{margin:0 0 8px;font-size:16px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
-.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}input[type=text],input[type=password]{flex:1;min-width:200px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font-size:15px}
-button{padding:10px 16px;border:0;border-radius:8px;background:var(--accent);color:#fff;font-size:14px;cursor:pointer}button.alt{background:transparent;color:var(--accent);border:1px solid var(--accent)}button:disabled{opacity:.5}
-.muted{color:var(--muted);font-size:13px}.err{color:var(--fail)}.pill{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;color:#fff;margin-right:8px}
-.f{padding:7px 0;border-bottom:1px solid var(--line)}.f:last-child{border:0}table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}.hidden{display:none}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.space{justify-content:space-between}
+input[type=text],input[type=password]{flex:1;min-width:200px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font-size:15px}
+button{padding:10px 16px;border:0;border-radius:8px;background:var(--accent);color:#fff;font-size:14px;font-weight:500;cursor:pointer;transition:opacity .15s}
+button.alt{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+button.sm{padding:6px 12px;font-size:13px}
+button:disabled{opacity:.5;cursor:not-allowed}
+.muted{color:var(--muted);font-size:13px}.err{color:var(--fail)}.ok{color:var(--pass);font-size:13px}
+.pill{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;color:#fff;margin-right:8px}
+.badge{display:inline-block;font-size:11px;font-weight:600;padding:2px 8px;border-radius:99px;background:rgba(108,155,255,.15);color:var(--accent);margin-left:8px;vertical-align:middle}
+.score{font-size:40px;font-weight:700;line-height:1.1}
+.f{padding:8px 0;border-bottom:1px solid var(--line)}.f:last-child{border:0}
+textarea{width:100%;margin-top:6px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;resize:vertical}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}.hidden{display:none}
 </style>
 </head>
 <body>
@@ -104,7 +114,24 @@ function makePdf(res) {
 }
 const save = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); };
 
-async function runAI(res, box, btn) {
+async function copyText(text, statusEl, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const tmp = document.createElement('textarea');
+    tmp.value = text;
+    document.body.appendChild(tmp);
+    tmp.select();
+    document.execCommand('copy');
+    tmp.remove();
+  }
+  const orig = btn.textContent;
+  btn.textContent = 'Copied!';
+  statusEl.textContent = 'Copied to clipboard.';
+  setTimeout(() => { btn.textContent = orig; statusEl.textContent = ''; }, 2000);
+}
+
+async function runAI(res, box, btn, pdfBtn) {
   box.replaceChildren(el('p', 'Analysing with AI...', 'muted')); box.classList.remove('hidden'); if (btn) btn.disabled = true;
   try {
     const slim = res.findings.filter(f => f.status !== 'pass').slice(0, 25).map(f => ({title: f.title, status: f.status, severity: f.severity, detail: f.detail}));
@@ -113,22 +140,54 @@ async function runAI(res, box, btn) {
     const d = await r.json().catch(() => ({error:'Bad response'}));
     if (!r.ok) throw new Error(d.error || ('Error ' + r.status));
     res._ai = d;
-    box.replaceChildren(el('h3', 'AI analysis: ' + res.meta.target), el('p', d.summary));
-    (d.gaps || []).forEach(g => { const x = el('div', undefined, 'f'); x.append(el('b', g.issue), el('div', 'Why: ' + g.why, 'muted'), el('div', 'Fix: ' + g.fix, 'muted')); box.append(x); });
-    if (d.email) { const ta = el('textarea', d.email); ta.rows = 7; ta.style.cssText = 'width:100%;margin-top:6px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit';
-      box.append(el('h3', 'Draft outreach email (review first)', undefined, 'margin-top:12px'), ta, el('p', 'AI can be wrong. Check facts, and follow CAN-SPAM / GDPR rules for cold email.', 'muted')); }
+    if (pdfBtn) pdfBtn.textContent = 'Download PDF (+AI)';
+
+    const headRow = el('div', undefined, 'row space', 'margin-bottom:6px');
+    const titleEl = el('h3', 'AI analysis: ' + res.meta.target, undefined, 'margin:0');
+    titleEl.append(el('span', 'Groq AI', 'badge'));
+    headRow.append(titleEl);
+    box.replaceChildren(headRow, el('p', d.summary));
+
+    if ((d.gaps || []).length) {
+      box.append(el('h3', 'Key compliance gaps', undefined, 'margin-top:10px'));
+      d.gaps.forEach(g => {
+        const x = el('div', undefined, 'f');
+        x.append(el('b', g.issue), el('div', 'Why: ' + g.why, 'muted'), el('div', 'Fix: ' + g.fix, 'muted'));
+        box.append(x);
+      });
+    }
+
+    if (d.email) {
+      const emailHead = el('div', undefined, 'row space', 'margin-top:12px');
+      emailHead.append(el('h3', 'Draft outreach email (review first)', undefined, 'margin:0'));
+      const copyBtn = el('button', 'Copy email', 'alt sm');
+      const copyMsg = el('span', undefined, 'ok');
+      const ta = el('textarea');
+      ta.value = d.email;
+      ta.rows = 7;
+      copyBtn.onclick = () => copyText(ta.value, copyMsg, copyBtn);
+      const rightAct = el('div', undefined, 'row');
+      rightAct.append(copyMsg, copyBtn);
+      emailHead.append(rightAct);
+      box.append(emailHead, ta, el('p', 'AI can be wrong. Check facts, and follow CAN-SPAM / GDPR rules for cold email.', 'muted'));
+    }
   } catch (e) { box.replaceChildren(el('p', e.message, 'err')); }
   if (btn) btn.disabled = false;
 }
 
 function showResult(res, box) {
   box.replaceChildren(); box.classList.remove('hidden');
-  const top = el('div', undefined, 'card row', 'justify-content:space-between');
-  const left = el('div'); left.append(el('div', res.meta.score + '/100', undefined, 'font-size:40px;font-weight:700'),
-    el('div', 'Trackers: ' + (res.meta.trackers.join(', ') || 'none'), 'muted'));
-  const b = el('button', 'Download PDF', 'alt'); b.onclick = () => makePdf(res).save('privacy-report.pdf');
-  const ab = el('button', 'AI analysis'); const aiBox = el('div', undefined, 'card hidden'); ab.onclick = () => runAI(res, aiBox, ab);
-  top.append(left, ab, b); box.append(top, aiBox);
+  const top = el('div', undefined, 'card row space');
+  const left = el('div');
+  left.append(el('div', res.meta.score + '/100', 'score'), el('div', 'Trackers: ' + (res.meta.trackers.join(', ') || 'none'), 'muted'));
+  const b = el('button', 'Download PDF', 'alt');
+  const ab = el('button', 'AI analysis');
+  const aiBox = el('div', undefined, 'card hidden');
+  b.onclick = () => makePdf(res).save('privacy-report.pdf');
+  ab.onclick = () => runAI(res, aiBox, ab, b);
+  const actions = el('div', undefined, 'row');
+  actions.append(ab, b);
+  top.append(left, actions); box.append(top, aiBox);
   [...new Set(res.findings.map(f => f.category))].forEach(cat => {
     const card = el('div', undefined, 'card'); card.append(el('h3', cat));
     res.findings.filter(f => f.category === cat).sort((a, b) => ORD[a.status] - ORD[b.status]).forEach(f => {
@@ -168,7 +227,7 @@ $('batch').onclick = async () => {
   const aiBatchBox = el('div', undefined, 'card hidden', 'margin-top:12px'); const t = el('table'), hr = el('tr'); ['#','Company / domain','Score','Outreach hook','AI'].forEach(h => hr.append(el('th', h))); t.append(hr);
   ranked.forEach(r => { const tr = el('tr'); tr.append(el('td', r.rank || '-'), el('td', (r.company ? r.company + ' - ' : '') + r.domain),
     el('td', r.ok ? r.meta.score : '-'), el('td', r.ok ? hook(r) : 'Could not scan: ' + r.error));
-    const tdAI = el('td'); if (r.ok) { const bb = el('button', 'AI', 'alt', 'padding:4px 10px'); bb.onclick = () => runAI(r, aiBatchBox, bb); tdAI.append(bb); }
+    const tdAI = el('td'); if (r.ok) { const bb = el('button', 'AI', 'alt sm'); bb.onclick = () => runAI(r, aiBatchBox, bb); tdAI.append(bb); }
     tr.append(tdAI); t.append(tr); });
   const zb = el('button', 'Download ZIP (ranked CSV + PDFs)'); zb.style.marginBottom = '12px';
   zb.onclick = async () => {
