@@ -113,6 +113,7 @@ async function scan(input) {
     try {
       const text = textOf((await get(pu)).text);
       meta.policy_words = text.split(" ").length;
+      meta.policy_excerpt = text.slice(0, 6000);
       if (meta.policy_words < 300) add("Privacy Policy", "Policy length", "warn", "medium", "GDPR Art.12", `Only ${meta.policy_words} words - likely incomplete or JS-rendered`);
       for (const [label, rx, ref, sev] of P) add("Privacy Policy", label, rx.test(text) ? "pass" : "fail", sev, ref);
       if (trackers.length && !/cookies?|analytics|tracking/i.test(text)) add("Privacy Policy", "Trackers used but not disclosed in policy", "fail", "high", "GDPR Art.13(1)(e)", trackers.join(", "));
